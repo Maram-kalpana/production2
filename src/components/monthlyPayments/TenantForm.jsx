@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { useForm, Controller } from 'react-hook-form'
 import { TextField, Button, MenuItem, Typography, Box } from '@mui/material'
 import dayjs from 'dayjs'
@@ -60,14 +60,14 @@ export const buildTenantFormDefaults = (tenant, customer, booking, beds = [], fl
     floorId: tenant.floorId || floor?.id || bed?.floorId || '',
     roomId: tenant.roomId || bed?.roomId || customer?.roomId || booking?.roomId || '',
     bedId,
-    advancePaid: tenant.advancePaid ?? booking?.advancePaid ?? '',
+    advancePaid: tenant.advancePaid ?? customer?.securityDeposit ?? booking?.advancePaid ?? '',
     totalAmount: tenant.totalAmount ?? booking?.totalAmount ?? tenant.monthlyRent ?? '',
     monthlyRent: tenant.monthlyRent ?? '',
     dueDay: tenant.dueDay ?? 1,
     checkInDate: checkIn.date || dayjs().format('YYYY-MM-DD'),
     checkInTime: checkIn.time || dayjs().format('HH:mm'),
     checkOutDate: checkOut.date || '',
-    checkOutTime: checkOut.time || '',
+    checkOutTime: checkOut.time || dayjs().format('HH:mm'),
     paymentDate: tenant.advancePaidDate || tenant.paymentDate || booking?.paymentDate || dayjs().format('YYYY-MM-DD'),
     paymentType: tenant.paymentType || booking?.paymentType || 'Cash',
     paymentStatus: tenant.paymentStatus || booking?.paymentStatus || 'pending',
@@ -101,18 +101,16 @@ const TenantForm = ({ floors, rooms, beds, onSubmit, onCancel, tenant, customer,
   }, [defaults, reset])
 
   useEffect(() => {
-    if (!tenant?.id && !customer?.id) return
+    if (!tenant?.id) return
     const src = customer || tenant
     setPhotoFile(fileStateFromUrl(src?.photo, 'photo.jpg'))
     setAadhaarFile(fileStateFromUrl(src?.aadhaarFront || src?.aadhaarDoc, 'aadhaar-front.jpg'))
     setAadhaarBackFile(fileStateFromUrl(src?.aadhaarBack, 'aadhaar-back.jpg'))
-  }, [tenant?.id, customer?.id, customer, tenant])
+  }, [tenant?.id, customer, tenant])
 
   const selectedFloor = watch('floorId')
   const selectedRoom = watch('roomId')
   const selectedBed = watch('bedId')
-  const newFloorId = watch('newFloorId')
-  const newRoomId = watch('newRoomId')
   const monthlyRent = Number(watch('monthlyRent')) || 0
   const checkInDate = watch('checkInDate')
   const checkInTime = watch('checkInTime')
@@ -148,21 +146,35 @@ const TenantForm = ({ floors, rooms, beds, onSubmit, onCancel, tenant, customer,
     [availableBeds, selectedRoom, rooms],
   )
 
-  const shiftRooms = useMemo(
-    () => getVacantRooms(rooms, availableBeds, floors, newFloorId),
-    [rooms, availableBeds, floors, newFloorId],
-  )
-
-  const shiftBeds = useMemo(
-    () => getVacantBedsForRoom(availableBeds, newRoomId, rooms),
-    [availableBeds, newRoomId, rooms],
-  )
-
   const currentBed = enrichedBeds.find((b) => String(b.id) === String(currentBedId))
   const selectedBedData = enrichedBeds.find((b) => String(b.id) === String(selectedBed))
 
-  useEffect(() => { if (!editMode) { setValue('roomId', ''); setValue('bedId', '') } }, [selectedFloor, setValue, editMode])
-  useEffect(() => { if (!editMode) setValue('bedId', '') }, [selectedRoom, setValue, editMode])
+  const prevFloorRef = useRef(undefined)
+  const prevRoomRef = useRef(undefined)
+
+  useEffect(() => {
+    if (prevFloorRef.current === undefined) {
+      prevFloorRef.current = selectedFloor
+      return
+    }
+    if (prevFloorRef.current !== selectedFloor) {
+      setValue('roomId', '')
+      setValue('bedId', '')
+      prevFloorRef.current = selectedFloor
+      prevRoomRef.current = ''
+    }
+  }, [selectedFloor, setValue])
+
+  useEffect(() => {
+    if (prevRoomRef.current === undefined) {
+      prevRoomRef.current = selectedRoom
+      return
+    }
+    if (prevRoomRef.current !== selectedRoom) {
+      setValue('bedId', '')
+      prevRoomRef.current = selectedRoom
+    }
+  }, [selectedRoom, setValue])
   useEffect(() => {
     if (monthlyRent > 0) setValue('totalAmount', monthlyRent)
   }, [monthlyRent, setValue])
@@ -201,6 +213,12 @@ const TenantForm = ({ floors, rooms, beds, onSubmit, onCancel, tenant, customer,
       if (!data.floorId || !data.roomId || !data.bedId) return
       const bed = enrichedBeds.find((b) => String(b.id) === String(data.bedId))
       if (!bed || !filterVacantBeds([bed]).length) return
+    } else if (data.bedId && String(data.bedId) !== String(currentBedId)) {
+      const bed = enrichedBeds.find((b) => String(b.id) === String(data.bedId))
+      if (!bed || !filterVacantBeds([bed]).length) {
+        toast.error('Selected bed is already occupied')
+        return
+      }
     }
 
     const checkInDateTime = combineDateAndTime(data.checkInDate, data.checkInTime)
@@ -232,11 +250,11 @@ const TenantForm = ({ floors, rooms, beds, onSubmit, onCancel, tenant, customer,
         dueDay: Number(data.dueDay) || 1,
         paymentDate: data.paymentDate,
         securityDeposit: advance,
-        bedId: data.newBedId || data.bedId || currentBedId,
-        newFloorId: data.newFloorId || '',
-        newRoomId: data.newRoomId || '',
-        newBedId: data.newBedId || '',
-        shiftDate: data.shiftDate || '',
+        bedId: data.bedId || currentBedId,
+        newFloorId: '',
+        newRoomId: '',
+        newBedId: '',
+        shiftDate: '',
         photo,
         aadhaarDoc: aadhaarFront,
         aadhaarFront,
@@ -286,105 +304,96 @@ const TenantForm = ({ floors, rooms, beds, onSubmit, onCancel, tenant, customer,
       </Section>
 
       <Section title="Stay Information">
-        {editMode ? (
-          <>
-            <TextField label="Floor" value={currentBed ? floors.find((f) => String(f.id) === String(currentBed.floorId))?.name || `Floor ${currentBed.floorNumber}` : '—'} InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
-            <TextField label="Room" value={currentBed?.roomNumber ? `Room ${currentBed.roomNumber}` : '—'} InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
-            <TextField label="Bed" value={currentBed ? `Bed ${currentBed.bedNumber}` : '—'} InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
-          </>
-        ) : (
-          <>
-            <Controller name="floorId" control={control} rules={{ required: 'Select a floor' }} render={({ field }) => (
-              <TextField
-                {...field}
-                select
-                fullWidth
-                label="Floor"
-                required
-                error={!!errors.floorId}
-                helperText={errors.floorId?.message || (vacantFloors.length === 0 ? 'No floors with vacant beds' : '')}
-                sx={fieldSx}
-                SelectProps={{ MenuProps: selectMenuProps }}
-              >
-                {vacantFloors.length === 0
-                  ? <MenuItem value="" disabled>No vacant floors available</MenuItem>
-                  : [
-                    <MenuItem key="" value=""><em>Select floor</em></MenuItem>,
-                    ...vacantFloors.map((f) => (
-                      <MenuItem key={f.id} value={f.id}>{f.name || `Floor ${f.number}`}</MenuItem>
-                    )),
-                  ]}
-              </TextField>
-            )} />
-            <Controller name="roomId" control={control} rules={{ required: 'Select a room' }} render={({ field }) => (
-              <TextField
-                {...field}
-                select
-                fullWidth
-                label="Room"
-                required
-                disabled={!selectedFloor}
-                error={!!errors.roomId}
-                helperText={
-                  errors.roomId?.message
-                  || (!selectedFloor ? 'Select a floor first' : vacantRooms.length === 0 ? 'No vacant rooms on this floor' : '')
-                }
-                sx={fieldSx}
-                SelectProps={{ MenuProps: selectMenuProps }}
-              >
-                {vacantRooms.length === 0
-                  ? <MenuItem value="" disabled>No vacant rooms available</MenuItem>
-                  : [
-                    <MenuItem key="" value=""><em>Select room</em></MenuItem>,
-                    ...vacantRooms.map((r) => (
-                      <MenuItem key={r.id} value={r.id}>Room {r.roomNumber}</MenuItem>
-                    )),
-                  ]}
-              </TextField>
-            )} />
-            <Controller name="bedId" control={control} rules={{
-              required: 'Select a bed',
-              validate: (value) => {
-                const bed = enrichedBeds.find((b) => String(b.id) === String(value))
-                if (!bed) return 'Select a bed'
-                if (!filterVacantBeds([bed]).length) return 'Selected bed is already occupied'
-                return true
-              },
-            }} render={({ field }) => (
-              <TextField
-                {...field}
-                select
-                fullWidth
-                label="Bed"
-                required
-                disabled={!selectedRoom}
-                error={!!errors.bedId}
-                helperText={
-                  errors.bedId?.message
-                  || (!selectedRoom ? 'Select a room first' : filteredBeds.length === 0 ? 'No vacant beds in this room' : '')
-                }
-                sx={fieldSx}
-                SelectProps={{ MenuProps: selectMenuProps }}
-              >
-                {filteredBeds.length === 0
-                  ? <MenuItem value="" disabled>No vacant beds available</MenuItem>
-                  : [
-                    <MenuItem key="" value=""><em>Select bed</em></MenuItem>,
-                    ...filteredBeds.map((b) => (
-                      <MenuItem key={b.id} value={b.id}>Bed {b.bedNumber} — {formatCurrency(b.cost)}</MenuItem>
-                    )),
-                  ]}
-              </TextField>
-            )} />
-            {selectedBedData && (
-              <Box sx={{ gridColumn: '1 / -1', p: 1.5, bgcolor: '#f8fafc', borderRadius: 1 }}>
-                <Typography variant="caption" color="text.secondary">Bed Details</Typography>
-                <Typography variant="body2">
-                  Bed {selectedBedData.bedNumber} · {selectedBedData.bedType || 'Standard'} · {formatCurrency(selectedBedData.cost)}/month
-                </Typography>
-              </Box>
-            )}
-          </>
+        <Controller name="floorId" control={control} rules={{ required: 'Select a floor' }} render={({ field }) => (
+          <TextField
+            {...field}
+            select
+            fullWidth
+            label="Floor"
+            required
+            error={!!errors.floorId}
+            helperText={errors.floorId?.message || (vacantFloors.length === 0 ? 'No floors with vacant beds' : '')}
+            sx={fieldSx}
+            SelectProps={{ MenuProps: selectMenuProps }}
+          >
+            {vacantFloors.length === 0
+              ? <MenuItem value="" disabled>No vacant floors available</MenuItem>
+              : [
+                <MenuItem key="" value=""><em>Select floor</em></MenuItem>,
+                ...vacantFloors.map((f) => (
+                  <MenuItem key={f.id} value={f.id}>{f.name || `Floor ${f.number}`}</MenuItem>
+                )),
+              ]}
+          </TextField>
+        )} />
+        <Controller name="roomId" control={control} rules={{ required: 'Select a room' }} render={({ field }) => (
+          <TextField
+            {...field}
+            select
+            fullWidth
+            label="Room"
+            required
+            disabled={!selectedFloor}
+            error={!!errors.roomId}
+            helperText={
+              errors.roomId?.message
+              || (!selectedFloor ? 'Select a floor first' : vacantRooms.length === 0 ? 'No vacant rooms on this floor' : '')
+            }
+            sx={fieldSx}
+            SelectProps={{ MenuProps: selectMenuProps }}
+          >
+            {vacantRooms.length === 0
+              ? <MenuItem value="" disabled>No vacant rooms available</MenuItem>
+              : [
+                <MenuItem key="" value=""><em>Select room</em></MenuItem>,
+                ...vacantRooms.map((r) => (
+                  <MenuItem key={r.id} value={r.id}>Room {r.roomNumber}</MenuItem>
+                )),
+              ]}
+          </TextField>
+        )} />
+        <Controller name="bedId" control={control} rules={{
+          required: 'Select a bed',
+          validate: (value) => {
+            const bed = enrichedBeds.find((b) => String(b.id) === String(value))
+            if (!bed) return 'Select a bed'
+            const isCurrent = editMode && String(value) === String(currentBedId)
+            if (!isCurrent && !filterVacantBeds([bed]).length) return 'Selected bed is already occupied'
+            return true
+          },
+        }} render={({ field }) => (
+          <TextField
+            {...field}
+            select
+            fullWidth
+            label="Bed"
+            required
+            disabled={!selectedRoom}
+            error={!!errors.bedId}
+            helperText={
+              errors.bedId?.message
+              || (!selectedRoom ? 'Select a room first' : filteredBeds.length === 0 ? 'No vacant beds in this room' : '')
+            }
+            sx={fieldSx}
+            SelectProps={{ MenuProps: selectMenuProps }}
+          >
+            {filteredBeds.length === 0
+              ? <MenuItem value="" disabled>No vacant beds available</MenuItem>
+              : [
+                <MenuItem key="" value=""><em>Select bed</em></MenuItem>,
+                ...filteredBeds.map((b) => (
+                  <MenuItem key={b.id} value={b.id}>Bed {b.bedNumber} — {formatCurrency(b.cost)}</MenuItem>
+                )),
+              ]}
+          </TextField>
+        )} />
+        {(selectedBedData || currentBed) && (
+          <Box sx={{ gridColumn: '1 / -1', p: 1.5, bgcolor: '#f8fafc', borderRadius: 1 }}>
+            <Typography variant="caption" color="text.secondary">Bed Details</Typography>
+            <Typography variant="body2">
+              Bed {(selectedBedData || currentBed)?.bedNumber} · {(selectedBedData || currentBed)?.bedType || 'Standard'} · {formatCurrency((selectedBedData || currentBed)?.cost)}/month
+            </Typography>
+          </Box>
         )}
         <TextField label="Stay Type" value="Monthly" InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
         <Box sx={{ gridColumn: '1 / -1' }}>
@@ -411,37 +420,6 @@ const TenantForm = ({ floors, rooms, beds, onSubmit, onCancel, tenant, customer,
           </Box>
         )}
       </Section>
-
-      {editMode && (
-        <Section title="Room Shift">
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', gridColumn: '1 / -1' }}>Current Location</Typography>
-          <TextField label="Old Floor" value={currentBed?.floorNumber ?? '—'} InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
-          <TextField label="Old Room" value={currentBed?.roomNumber ?? '—'} InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
-          <TextField label="Old Bed" value={currentBed?.bedNumber ?? '—'} InputProps={{ readOnly: true }} sx={fieldSx} fullWidth />
-          <Controller name="shiftDate" control={control} render={({ field: { value, onChange } }) => (
-            <DatePickerField label="Shift Date" value={value} onChange={onChange} sx={{ gridColumn: '1 / -1' }} />
-          )} />
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', gridColumn: '1 / -1', mt: 0.5 }}>New Location</Typography>
-          <Controller name="newFloorId" control={control} render={({ field }) => (
-            <TextField {...field} select fullWidth label="New Floor" onChange={(e) => { field.onChange(e); setValue('newRoomId', ''); setValue('newBedId', '') }} sx={fieldSx} SelectProps={{ MenuProps: selectMenuProps }}>
-              <MenuItem value="">Select floor</MenuItem>
-              {vacantFloors.map((f) => <MenuItem key={f.id} value={f.id}>{f.name}</MenuItem>)}
-            </TextField>
-          )} />
-          <Controller name="newRoomId" control={control} render={({ field }) => (
-            <TextField {...field} select fullWidth label="New Room" disabled={!newFloorId} onChange={(e) => { field.onChange(e); setValue('newBedId', '') }} sx={fieldSx} SelectProps={{ MenuProps: selectMenuProps }}>
-              <MenuItem value="">Select room</MenuItem>
-              {shiftRooms.map((r) => <MenuItem key={r.id} value={r.id}>Room {r.roomNumber}</MenuItem>)}
-            </TextField>
-          )} />
-          <Controller name="newBedId" control={control} render={({ field }) => (
-            <TextField {...field} select fullWidth label="New Bed" disabled={!newRoomId} sx={fieldSx} SelectProps={{ MenuProps: selectMenuProps }}>
-              <MenuItem value="">Select bed</MenuItem>
-              {shiftBeds.map((b) => <MenuItem key={b.id} value={b.id}>Bed {b.bedNumber} — {formatCurrency(b.cost)}</MenuItem>)}
-            </TextField>
-          )} />
-        </Section>
-      )}
 
       <Section title="Monthly Rent & Payment">
         <Controller name="monthlyRent" control={control} rules={{ required: 'Monthly rent is required', min: { value: 1, message: 'Enter valid rent' } }} render={({ field }) => (

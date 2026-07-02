@@ -104,8 +104,8 @@ export const loadCustomers = async (dispatch) => {
   return data
 }
 
-export const loadBookings = async (dispatch) => {
-  const data = await bookingsApi.list()
+export const loadBookings = async (dispatch, params = {}) => {
+  const data = await bookingsApi.list(params)
   dispatch(setBookingsList(data || []))
   return data
 }
@@ -117,8 +117,8 @@ export const loadExpenses = async (dispatch, params = {}) => {
   return data
 }
 
-export const loadMonthlyPayments = async (dispatch) => {
-  const data = await monthlyPaymentsApi.list()
+export const loadMonthlyPayments = async (dispatch, params = {}) => {
+  const data = await monthlyPaymentsApi.list(params)
   dispatch(setTenantsList(data || []))
   return data
 }

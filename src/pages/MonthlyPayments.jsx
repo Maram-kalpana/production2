@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import { TextField, Button, IconButton, Box, MenuItem } from '@mui/material'
 import { Plus, History, CheckCircle, Pencil, Eye, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -37,6 +37,8 @@ const MonthlyPayments = () => {
   const dispatch = useAppDispatch()
 
   const [statusFilter, setStatusFilter] = useState(FILTER_ALL)
+  const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [historyTenant, setHistoryTenant] = useState(null)
   const [markPaidTenant, setMarkPaidTenant] = useState(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -53,16 +55,27 @@ const MonthlyPayments = () => {
   const roomsLoading = vacancy.loading
 
   useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300)
+    return () => clearTimeout(timer)
+  }, [search])
+
+  const fetchTenants = useCallback(async () => {
+    const params = {}
+    if (debouncedSearch) params.search = debouncedSearch
+    await loadMonthlyPayments(dispatch, params)
+  }, [dispatch, debouncedSearch])
+
+  useEffect(() => {
     Promise.all([
-      loadMonthlyPayments(dispatch),
+      fetchTenants(),
       loadCustomers(dispatch),
       loadRooms(dispatch),
     ]).catch(console.error)
-  }, [dispatch])
+  }, [dispatch, fetchTenants])
 
   const reloadTenantData = async () => {
     await Promise.all([
-      loadMonthlyPayments(dispatch),
+      fetchTenants(),
       loadCustomers(dispatch),
       loadRooms(dispatch),
     ])
@@ -149,20 +162,21 @@ const MonthlyPayments = () => {
 
   const handleEditTenant = async (data) => {
     if (!editTenant) return
-    if (data.newBedId && (!data.newFloorId || !data.newRoomId)) {
-      toast.error('Please complete the room shift selection')
-      return
-    }
-    if (data.newBedId && !data.shiftDate) {
-      toast.error('Please select a shift date')
-      return
+    if (data.bedId && String(data.bedId) !== String(editTenant.bedId)) {
+      const bed = beds.find((b) => String(b.id) === String(data.bedId))
+      const isVacant = bed && filterVacantBeds([bed]).length > 0
+      if (!bed || !isVacant) {
+        toast.error('Selected bed is already occupied. Please choose another bed.')
+        return
+      }
     }
     try {
-      const targetBedId = data.newBedId || data.bedId
+      const targetBedId = data.bedId || editTenant.bedId
       const bed = beds.find((b) => String(b.id) === String(targetBedId))
       await monthlyPaymentsApi.update(editTenant.id, {
         ...buildTenantPayload(data, bed),
         customerName: data.name,
+        bedId: targetBedId,
         roomNumber: bed?.roomNumber || editTenant.roomNumber,
       })
       await reloadTenantData()
@@ -189,7 +203,16 @@ const MonthlyPayments = () => {
   }
 
   const openAdd = () => { setEditTenant(null); setDrawerOpen(true) }
-  const openEdit = (tenant) => { setDrawerOpen(false); setViewTenant(null); setEditTenant(tenant) }
+  const openEdit = async (tenant) => {
+    setDrawerOpen(false)
+    setViewTenant(null)
+    try {
+      const full = await monthlyPaymentsApi.getById(tenant.id)
+      setEditTenant(full || tenant)
+    } catch {
+      setEditTenant(tenant)
+    }
+  }
   const openView = (tenant) => { setEditTenant(null); setViewTenant(tenant) }
 
   const handleDelete = async (tenant) => {
@@ -290,19 +313,29 @@ const MonthlyPayments = () => {
     <PageTransition className="page-container">
       <PageToolbar
         filters={(
-          <TextField
-            select
-            label="Filter"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            sx={{ ...toolbarEqualFieldSx, maxWidth: { md: 200 } }}
-            size="small"
-            SelectProps={{ MenuProps: { sx: { zIndex: 1600 } } }}
-          >
-            <MenuItem value={FILTER_ALL}>All Tenants</MenuItem>
-            <MenuItem value={FILTER_PAID}>Paid</MenuItem>
-            <MenuItem value={FILTER_PENDING}>Pending</MenuItem>
-          </TextField>
+          <>
+            <TextField
+              placeholder="Search tenant, phone, room..."
+              label="Search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              sx={{ ...toolbarEqualFieldSx, maxWidth: { md: 220 } }}
+              size="small"
+            />
+            <TextField
+              select
+              label="Filter"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              sx={{ ...toolbarEqualFieldSx, maxWidth: { md: 200 } }}
+              size="small"
+              SelectProps={{ MenuProps: { sx: { zIndex: 1600 } } }}
+            >
+              <MenuItem value={FILTER_ALL}>All Tenants</MenuItem>
+              <MenuItem value={FILTER_PAID}>Paid</MenuItem>
+              <MenuItem value={FILTER_PENDING}>Pending</MenuItem>
+            </TextField>
+          </>
         )}
         action={(
           <Button variant="contained" startIcon={<Plus size={18} />} onClick={openAdd} sx={toolbarButtonSx}>
@@ -312,7 +345,7 @@ const MonthlyPayments = () => {
         )}
       />
 
-      <MuiDataGrid rows={filteredRows} columns={columns} compactColumns={compactColumns} pageSize={10} noHorizontalScroll />
+      <MuiDataGrid rows={filteredRows} columns={columns} compactColumns={compactColumns} pageSize={10} noHorizontalScroll filterKey={`${statusFilter}|${debouncedSearch}`} />
 
       <RightDrawer
         open={drawerOpen}

@@ -1,4 +1,5 @@
 import { TextField, Box } from '@mui/material'
+import dayjs from 'dayjs'
 import DatePickerField from './DatePickerField'
 import { fieldSx } from '../utils/layout'
 
@@ -39,7 +40,7 @@ const DateTimeSplitField = ({
 
 export const combineDateAndTime = (date, time) => {
   if (!date) return ''
-  const t = time || '00:00'
+  const t = time || dayjs().format('HH:mm')
   const parsed = new Date(`${date}T${t}`)
   if (Number.isNaN(parsed.getTime())) {
     throw new Error(`Invalid date/time: ${date} ${t}`)
@@ -48,11 +49,11 @@ export const combineDateAndTime = (date, time) => {
 }
 
 export const splitDateTime = (iso) => {
-  if (!iso) return { date: '', time: '' }
+  if (!iso) return { date: '', time: dayjs().format('HH:mm') }
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) {
     const [datePart] = iso.split('T')
-    return { date: datePart || iso, time: '12:00' }
+    return { date: datePart || iso, time: dayjs().format('HH:mm') }
   }
   const date = d.toISOString().split('T')[0]
   const time = d.toTimeString().slice(0, 5)

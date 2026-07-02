@@ -131,11 +131,12 @@ const createBooking = async (data) => {
 
     if (advancePaid > 0) {
       await conn.execute(
-        'INSERT INTO booking_payments (id, booking_id, amount, payment_date, payment_type, status) VALUES (?,?,?,?,?,?)',
+        'INSERT INTO booking_payments (id, booking_id, amount, payment_date, payment_type, payment_category, status) VALUES (?,?,?,?,?,?,?)',
         [
           generateId('pay'), bookingId, advancePaid,
           data.advancePaymentDate || data.checkInDateTime || new Date(),
           data.advancePaymentType || primaryPaymentType,
+          'ADVANCE',
           'completed',
         ],
       )
@@ -143,11 +144,12 @@ const createBooking = async (data) => {
 
     if (balance > 0 && data.balancePaymentDate) {
       await conn.execute(
-        'INSERT INTO booking_payments (id, booking_id, amount, payment_date, payment_type, status) VALUES (?,?,?,?,?,?)',
+        'INSERT INTO booking_payments (id, booking_id, amount, payment_date, payment_type, payment_category, status) VALUES (?,?,?,?,?,?,?)',
         [
           generateId('pay'), bookingId, balance,
           data.balancePaymentDate,
           data.balancePaymentType || data.paymentType || 'Cash',
+          'RENT',
           paymentStatus === 'completed' ? 'completed' : 'pending',
         ],
       )
@@ -264,11 +266,13 @@ const updateBooking = async (id, data) => {
     )
 
     if (data.balancePaymentDate && balancePaymentAmount > 0) {
+      const payCategory = balancePaymentAmount < balance ? 'PARTIAL_RENT' : 'RENT'
       await conn.execute(
-        'INSERT INTO booking_payments (id, booking_id, amount, payment_date, payment_type, status) VALUES (?,?,?,?,?,?)',
+        'INSERT INTO booking_payments (id, booking_id, amount, payment_date, payment_type, payment_category, status) VALUES (?,?,?,?,?,?,?)',
         [
           generateId('pay'), id, balancePaymentAmount, data.balancePaymentDate,
           data.balancePaymentType || data.paymentType || 'Cash',
+          payCategory,
           data.paymentStatus === 'completed' ? 'completed' : 'pending',
         ],
       )

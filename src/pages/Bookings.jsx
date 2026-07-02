@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react'
 import { Button, IconButton, TextField, MenuItem, Box, Typography } from '@mui/material'
 import { Plus, Eye, Pencil, Trash2 } from 'lucide-react'
+import dayjs from 'dayjs'
 import toast from 'react-hot-toast'
 import PageTransition from '../components/PageTransition'
 import MuiDataGrid from '../components/MuiDataGrid'
@@ -35,8 +36,8 @@ const emptyEditForm = {
   advancePaymentType: 'Cash', advancePaymentDate: '',
   balancePaymentType: 'Cash', balancePaymentDate: '',
   paymentStatus: 'pending',
-  checkOutDate: '', checkOutTime: '12:00',
-  extendedDate: '', extendedTime: '12:00', extendedAmount: '', extendedStatus: 'pending',
+  checkOutDate: '', checkOutTime: dayjs().format('HH:mm'),
+  extendedDate: '', extendedTime: dayjs().format('HH:mm'), extendedAmount: '', extendedStatus: 'pending',
   extendedPaymentType: 'Cash', extendedPaymentDate: '',
   shiftDate: '', newFloorId: '', newRoomId: '', newBedId: '',
 }
@@ -68,12 +69,16 @@ const BookingsContent = () => {
   const roomsLoading = vacancy.loading
 
   useEffect(() => {
+    const params = {}
+    if (bookingDate) params.checkInDate = bookingDate
+    if (search.trim()) params.search = search.trim()
+    if (paymentFilter) params.paymentStatus = paymentFilter
     Promise.all([
-      loadBookings(dispatch),
+      loadBookings(dispatch, params),
       loadCustomers(dispatch),
       loadRooms(dispatch),
     ]).catch(console.error)
-  }, [dispatch])
+  }, [dispatch, bookingDate, search, paymentFilter])
 
   const tableRows = useMemo(() => {
     let rows = bookings
@@ -146,21 +151,19 @@ customer: customer ? {
     if (q) {
       rows = rows.filter((r) => matchSearch(q, r.customerName, r.phone, r.roomNumber, r.bedNumber, r.floorNumber))
     }
-    if (bookingDate) {
-      rows = rows.filter((r) => {
-        const d = r.checkInDateTime?.split('T')[0] || r.checkInDateTime
-        return d === bookingDate
-      })
-    }
     if (paymentFilter) {
       rows = rows.filter((r) => r.paymentStatus === paymentFilter)
     }
     return rows
-  }, [bookings, customers, search, bookingDate, paymentFilter, isSuperAdmin])
+  }, [bookings, customers, search, paymentFilter, isSuperAdmin])
 
   const reloadBookingData = async () => {
+    const params = {}
+    if (bookingDate) params.checkInDate = bookingDate
+    if (search.trim()) params.search = search.trim()
+    if (paymentFilter) params.paymentStatus = paymentFilter
     await Promise.all([
-      loadBookings(dispatch),
+      loadBookings(dispatch, params),
       loadCustomers(dispatch),
       loadRooms(dispatch),
     ])
@@ -267,9 +270,9 @@ customer: customer ? {
     const checkout = splitDateTime(b.checkOutDateTime || '')
     const snapshot = {
       checkOutDate: checkout.date,
-      checkOutTime: checkout.time || '12:00',
+      checkOutTime: checkout.time || dayjs().format('HH:mm'),
       extendedDate: ext.date,
-      extendedTime: ext.time || '12:00',
+      extendedTime: ext.time || dayjs().format('HH:mm'),
       extendedStatus: b.extendedStatus || 'pending',
       extendedPaymentType: b.extendedPaymentType || 'Cash',
       extendedPaymentDate: b.extendedPaymentDate?.split('T')[0] || '',
@@ -295,9 +298,9 @@ customer: customer ? {
       balancePaymentStatus: b.paymentStatus === 'completed' ? 'completed' : 'pending',
       paymentStatus: b.paymentStatus || getPaymentStatus(b.balanceAmount),
       checkOutDate: checkout.date,
-      checkOutTime: checkout.time || '12:00',
+      checkOutTime: checkout.time || dayjs().format('HH:mm'),
       extendedDate: ext.date,
-      extendedTime: ext.time || '12:00',
+      extendedTime: ext.time || dayjs().format('HH:mm'),
       extendedAmount: '',
       extendedStatus: b.extendedStatus || 'pending',
       extendedPaymentType: b.extendedPaymentType || 'Cash',

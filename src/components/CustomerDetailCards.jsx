@@ -8,10 +8,15 @@ import { getDueDateLabel } from '../utils/monthlyPaymentHelpers'
 import DocumentSection from './DocumentSection'
 import MonthlyPaymentStatusBadge from './monthlyPayments/MonthlyPaymentStatusBadge'
 
-const DetailRow = ({ label, value }) => (
-  <div className="flex gap-1.5 py-1 border-b border-slate-100 last:border-0 text-xs">
+const DetailRow = ({ label, value, wrap }) => (
+  <div className={`flex gap-1.5 py-1 border-b border-slate-100 last:border-0 text-xs ${wrap ? 'col-span-1 sm:col-span-2' : ''}`}>
     <span className="text-slate-500 shrink-0 w-[42%]">{label}</span>
-    <span className="font-medium text-slate-900 break-words flex-1">{displayValue(value)}</span>
+    <span
+      className="font-medium text-slate-900 flex-1"
+      style={wrap ? { wordBreak: 'break-word', overflowWrap: 'anywhere', whiteSpace: 'normal' } : undefined}
+    >
+      {displayValue(value)}
+    </span>
   </div>
 )
 
@@ -60,7 +65,7 @@ const CustomerDetailCards = ({ customer, booking, bed, monthlyTenant }) => {
       <DetailCard title="Customer Info" icon={User}>
         <DetailRow label="Name" value={customer.name} />
         <DetailRow label="Phone" value={customer.phone} />
-        <DetailRow label="Address" value={customer.address} />
+        <DetailRow label="Address" value={customer.address} wrap />
         <DetailRow label="City" value={customer.city} />
         <DetailRow label="State" value={customer.state} />
         <DetailRow label="Aadhaar" value={customer.aadhaar} />
@@ -100,9 +105,14 @@ const CustomerDetailCards = ({ customer, booking, bed, monthlyTenant }) => {
               <DetailRow label="Rent" value={formatCurrency(record.totalRent ?? monthlyTenant.monthlyRent)} />
               <DetailRow label="Paid" value={formatCurrency(record.totalPaid ?? 0)} />
               {(record.balanceAmount ?? 0) > 0 && <DetailRow label="Balance" value={formatCurrency(record.balanceAmount)} />}
-              {record.payments?.map((p) => (
-                <p key={p.id} className="text-[10px] text-slate-600 pl-1">{formatCurrency(p.amount)} · {p.paymentMode}</p>
-              ))}
+              {record.payments?.map((p) => {
+                const label = p.paymentCategory === 'ADVANCE' ? 'Advance' : p.paymentCategory === 'RENT' ? 'Rent' : 'Payment'
+                return (
+                  <p key={p.id} className="text-[10px] text-slate-600 pl-1">
+                    {label} {formatCurrency(p.amount)} · {p.paymentMode}
+                  </p>
+                )
+              })}
             </div>
           ))}
         </DetailCard>

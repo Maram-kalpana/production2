@@ -142,6 +142,10 @@ const checkoutCustomer = async (customerId) => {
     const tenant = tenants[0]
     if (tenant) {
       await conn.execute(
+        'UPDATE monthly_tenants SET status=? WHERE id=?',
+        ['checked_out', tenant.id],
+      )
+      await conn.execute(
         'UPDATE customers SET check_out_datetime=COALESCE(check_out_datetime, NOW()) WHERE id=?',
         [customerId],
       )

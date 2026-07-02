@@ -1,4 +1,5 @@
 import api from '../services/api.js'
+import { getImageSrc } from './helpers.js'
 
 /**
  * Converts a File or Blob to a Base64 data URL string.
@@ -15,11 +16,12 @@ export const fileToBase64 = (file) =>
 /** Build FileUpload value from an existing stored URL (edit mode). */
 export const fileStateFromUrl = (url, name = 'existing-image.jpg') => {
   if (!url || typeof url !== 'string' || url.startsWith('blob:')) return null
+  const resolved = getImageSrc(url) || url
   return {
     file: null,
     name,
     type: 'image/jpeg',
-    preview: url,
+    preview: resolved,
     existingUrl: url,
     isExisting: true,
   }

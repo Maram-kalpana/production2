@@ -6,14 +6,65 @@ const {
   validateSplitPayments,
   parseMonthYear,
 } = require('../utils/monthlyPaymentUtils')
+const inferPaymentCategory = (row) => {
+  if (row.payment_category) return row.payment_category
+  const notes = (row.notes || '').toLowerCase()
+  if (notes.includes('advance') || notes.includes('security')) return 'ADVANCE'
+  return 'RENT'
+}
+
 const mapSplit = (row) => ({
   id: row.id,
   amount: Number(row.amount),
   paymentMode: row.payment_mode,
+  paymentCategory: inferPaymentCategory(row),
   transactionId: row.transaction_id || '',
   paymentDate: row.payment_date,
   notes: row.notes || '',
 })
+
+const buildPaymentTimeline = (history, splitsByPayment = {}) => {
+  const items = []
+  for (const p of history) {
+    for (const s of splitsByPayment[p.id] || []) {
+      items.push({
+        id: s.id,
+        amount: Number(s.amount),
+        paymentMode: s.payment_mode,
+        paymentCategory: inferPaymentCategory(s),
+        transactionId: s.transaction_id || '',
+        paymentDate: s.payment_date,
+        notes: s.notes || '',
+        month: p.month_label,
+      })
+    }
+  }
+  return items.sort((a, b) => String(b.paymentDate || '').localeCompare(String(a.paymentDate || '')))
+}
+
+const resolveAdvanceFromSplits = (history, splitsByPayment = {}) => {
+  for (const p of history) {
+    for (const s of splitsByPayment[p.id] || []) {
+      const cat = inferPaymentCategory(s)
+      if (cat === 'ADVANCE' || cat === 'SECURITY') {
+        return {
+          advancePaid: Number(s.amount),
+          advancePaidDate: s.payment_date,
+          paymentType: s.payment_mode,
+        }
+      }
+    }
+  }
+  return null
+}
+
+const TENANT_CUSTOMER_SELECT = `
+  t.*,
+  c.phone, c.address, c.city, c.state, c.aadhaar, c.pan,
+  c.photo_url, c.aadhaar_doc_url, c.aadhaar_front_url, c.aadhaar_back_url,
+  c.driving_license_url, c.notes, c.check_in_datetime, c.check_out_datetime,
+  c.security_deposit, c.room_id, c.floor_number, c.bed_number, c.status AS customer_status
+`
 
 const isAdvanceOnlySplit = (splits) =>
   splits.length > 0 && splits.every((s) => (s.notes || '').toLowerCase().includes('advance'))
@@ -56,25 +107,52 @@ const mapPaymentRecord = (row, splits = []) => {
   }
 }
 
-const mapTenant = (row, paymentHistory = [], splitsByPayment = {}) => ({
-  id: row.id,
-  customerId: row.customer_id,
-  customerName: row.customer_name,
-  phone: row.phone || '',
-  roomNumber: row.room_number,
-  bedId: row.bed_id,
-  monthlyRent: Number(row.monthly_rent),
-  dueDay: row.due_day,
-  lastPaidMonth: resolveLastPaidRentMonth(paymentHistory, splitsByPayment),
-  status: row.status,
-  paymentHistory: paymentHistory
-    .filter((p) => {
-      const splits = splitsByPayment[p.id] || []
-      if (isAdvanceOnlySplit(splits)) return false
-      return Number(p.amount_paid ?? 0) > 0 || splits.length > 0
-    })
-    .map((p) => mapPaymentRecord(p, splitsByPayment[p.id] || [])),
-})
+const mapTenant = (row, paymentHistory = [], splitsByPayment = {}) => {
+  const advance = resolveAdvanceFromSplits(paymentHistory, splitsByPayment)
+  const paymentTimeline = buildPaymentTimeline(paymentHistory, splitsByPayment)
+
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    customerName: row.customer_name,
+    phone: row.phone || '',
+    address: row.address || '',
+    city: row.city || '',
+    state: row.state || '',
+    aadhaar: row.aadhaar || '',
+    pan: row.pan || '',
+    photo: row.photo_url || null,
+    aadhaarDoc: row.aadhaar_doc_url || null,
+    aadhaarFront: row.aadhaar_front_url || row.aadhaar_doc_url || null,
+    aadhaarBack: row.aadhaar_back_url || null,
+    drivingLicense: row.driving_license_url || null,
+    notes: row.notes || null,
+    checkInDateTime: row.check_in_datetime || null,
+    checkOutDateTime: row.check_out_datetime || null,
+    roomId: row.room_id || null,
+    floorNumber: row.floor_number ?? null,
+    bedNumber: row.bed_number ?? null,
+    roomNumber: row.room_number,
+    bedId: row.bed_id,
+    bookingId: row.booking_id || null,
+    monthlyRent: Number(row.monthly_rent),
+    dueDay: row.due_day,
+    advancePaid: advance?.advancePaid ?? Number(row.security_deposit ?? 0),
+    advancePaidDate: advance?.advancePaidDate || null,
+    paymentType: advance?.paymentType || 'Cash',
+    paymentDate: advance?.advancePaidDate || null,
+    lastPaidMonth: resolveLastPaidRentMonth(paymentHistory, splitsByPayment),
+    status: row.status,
+    paymentTimeline,
+    paymentHistory: paymentHistory
+      .filter((p) => {
+        const splits = splitsByPayment[p.id] || []
+        if (isAdvanceOnlySplit(splits)) return false
+        return Number(p.amount_paid ?? 0) > 0 || splits.length > 0
+      })
+      .map((p) => mapPaymentRecord(p, splitsByPayment[p.id] || [])),
+  }
+}
 
 const loadSplitsForPayments = async (paymentIds) => {
   if (!paymentIds.length) return {}
@@ -124,11 +202,22 @@ const syncTenantStatus = async (tenantId) => {
   )
 }
 
-const listTenants = async ({ status } = {}) => {
-  let sql = `SELECT t.*, c.phone FROM monthly_tenants t
-    LEFT JOIN customers c ON c.id = t.customer_id WHERE 1=1`
+const listTenants = async ({ status, search } = {}) => {
+  let sql = `SELECT ${TENANT_CUSTOMER_SELECT}
+    FROM monthly_tenants t
+    LEFT JOIN customers c ON c.id = t.customer_id
+    WHERE t.status != 'checked_out' AND (c.status IS NULL OR c.status = 'checked-in')`
   const params = []
   if (status) { sql += ' AND t.status = ?'; params.push(status) }
+  if (search) {
+    const q = `%${search}%`
+    sql += ` AND (
+      t.customer_name LIKE ? OR c.phone LIKE ? OR t.room_number LIKE ?
+      OR CAST(c.bed_number AS CHAR) LIKE ? OR CAST(c.floor_number AS CHAR) LIKE ?
+      OR t.booking_id LIKE ?
+    )`
+    params.push(q, q, q, q, q, q)
+  }
   sql += ' ORDER BY t.customer_name'
   const [rows] = await query(sql, params)
 
@@ -140,8 +229,10 @@ const listTenants = async ({ status } = {}) => {
 
 const getTenant = async (tenantId) => {
   const [rows] = await query(
-    `SELECT t.*, c.phone FROM monthly_tenants t
-     LEFT JOIN customers c ON c.id = t.customer_id WHERE t.id = ?`,
+    `SELECT ${TENANT_CUSTOMER_SELECT}
+     FROM monthly_tenants t
+     LEFT JOIN customers c ON c.id = t.customer_id
+     WHERE t.id = ?`,
     [tenantId],
   )
   if (!rows[0]) throw Object.assign(new Error('Tenant not found'), { status: 404 })
@@ -232,12 +323,15 @@ const addSplitPayment = async (tenantId, { month, payments, paymentStatus: force
       const payDate = p.paymentDate || new Date().toISOString().split('T')[0]
       if (!latestDate || payDate > latestDate) latestDate = payDate
 
+      const payCategory = p.paymentCategory
+        || (p.notes && String(p.notes).toLowerCase().includes('advance') ? 'ADVANCE' : 'RENT')
+
       await conn.execute(
-        `INSERT INTO monthly_payment_splits (id, monthly_payment_id, amount, payment_mode, transaction_id, payment_date, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO monthly_payment_splits (id, monthly_payment_id, amount, payment_mode, transaction_id, payment_date, notes, payment_category)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           generateId('split'), record.id, amount, p.paymentMode || 'Cash',
-          p.transactionId || null, payDate, p.notes || null,
+          p.transactionId || null, payDate, p.notes || null, payCategory,
         ],
       )
     }
@@ -407,8 +501,8 @@ const createTenant = async (data) => {
 
     if (advancePaid > 0) {
       await conn.execute(
-        `INSERT INTO monthly_payment_splits (id, monthly_payment_id, amount, payment_mode, transaction_id, payment_date, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO monthly_payment_splits (id, monthly_payment_id, amount, payment_mode, transaction_id, payment_date, notes, payment_category)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           generateId('split'),
           paymentId,
@@ -417,6 +511,7 @@ const createTenant = async (data) => {
           null,
           data.paymentDate || checkInDate,
           'Advance / Security Deposit',
+          'ADVANCE',
         ],
       )
     }
@@ -467,6 +562,21 @@ const listPending = async () => {
 
 const listPaid = async () => listDues({ status: 'paid' })
 
+const validateBedForTenant = async (conn, bedId, customerId, currentBedId) => {
+  const [beds] = await conn.execute('SELECT * FROM beds WHERE id = ? FOR UPDATE', [bedId])
+  const bed = beds[0]
+  if (!bed) throw Object.assign(new Error('Selected bed not found'), { status: 400 })
+
+  const [rooms] = await conn.execute('SELECT * FROM rooms WHERE id = ?', [bed.room_id])
+  if (!rooms[0]) throw Object.assign(new Error('Selected room not found'), { status: 400 })
+
+  if (bed.status !== 'vacant' && bed.id !== currentBedId && String(bed.customer_id) !== String(customerId)) {
+    throw Object.assign(new Error('Selected bed is not available'), { status: 400 })
+  }
+
+  return bed
+}
+
 const updateTenant = async (id, data) => {
   if (data.name || data.customerName || data.phone || data.aadhaar || data.pan) {
     validateCustomerIdentity({ ...data, name: data.customerName || data.name }, { requireImages: false })
@@ -485,14 +595,13 @@ const updateTenant = async (id, data) => {
     let bedId = existing.bed_id
     let roomNumber = data.roomNumber ?? existing.room_number
 
-    if (data.newBedId && data.newBedId !== existing.bed_id) {
-      const [newBeds] = await conn.execute('SELECT * FROM beds WHERE id = ? FOR UPDATE', [data.newBedId])
-      const newBed = newBeds[0]
-      if (!newBed || newBed.status !== 'vacant') {
-        throw Object.assign(new Error('Selected bed is not available'), { status: 400 })
-      }
+    const targetBedId = data.newBedId || (data.bedId && data.bedId !== existing.bed_id ? data.bedId : null)
+    if (targetBedId && targetBedId !== existing.bed_id) {
+      const newBed = await validateBedForTenant(conn, targetBedId, existing.customer_id, existing.bed_id)
 
-      await conn.execute('UPDATE beds SET status="vacant", customer_id=NULL WHERE id=?', [existing.bed_id])
+      if (existing.bed_id) {
+        await conn.execute('UPDATE beds SET status="vacant", customer_id=NULL WHERE id=?', [existing.bed_id])
+      }
       await conn.execute('UPDATE beds SET status="occupied", customer_id=? WHERE id=?', [existing.customer_id, newBed.id])
 
       bedId = newBed.id
@@ -501,6 +610,11 @@ const updateTenant = async (id, data) => {
       await conn.execute(
         `UPDATE customers SET room_id=?, bed_id=?, room_number=?, bed_number=?, floor_number=? WHERE id=?`,
         [newBed.room_id, newBed.id, newBed.room_number, newBed.bed_number, newBed.floor_number, existing.customer_id],
+      )
+
+      await conn.execute(
+        'UPDATE monthly_payments SET room_number=? WHERE tenant_id=?',
+        [roomNumber, id],
       )
     }
 
@@ -559,6 +673,7 @@ const updateTenant = async (id, data) => {
         'UPDATE customers SET status="checked-out", check_out_date=?, check_out_datetime=? WHERE id=?',
         [checkoutDate, checkoutDt, existing.customer_id],
       )
+      await conn.execute('UPDATE monthly_tenants SET status=? WHERE id=?', ['checked_out', id])
     }
 
     await conn.commit()
@@ -586,6 +701,8 @@ const refreshPendingStatuses = async () => {
 
 module.exports = {
   mapSplit,
+  inferPaymentCategory,
+  buildPaymentTimeline,
   isAdvanceOnlySplit,
   resolveLastPaidRentMonth,
   loadSplitsForPayments,

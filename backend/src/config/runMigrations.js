@@ -31,6 +31,29 @@ const EXPENSE_COLUMNS = [
   ['receipt_url', 'TEXT NULL'],
 ]
 
+const SPLIT_COLUMNS = [
+  ['payment_category', "ENUM('RENT', 'ADVANCE', 'PARTIAL_RENT', 'SECURITY', 'OTHER') NOT NULL DEFAULT 'RENT'"],
+]
+
+const BOOKING_PAYMENT_COLUMNS = [
+  ['payment_category', "ENUM('RENT', 'ADVANCE', 'PARTIAL_RENT', 'SECURITY', 'OTHER') NOT NULL DEFAULT 'RENT'"],
+]
+
+const ensureMonthlyTenantCheckoutStatus = async (conn, dbName, logger) => {
+  const [rows] = await conn.query(
+    `SELECT COLUMN_TYPE AS col FROM information_schema.columns
+     WHERE table_schema = ? AND table_name = 'monthly_tenants' AND column_name = 'status'`,
+    [dbName],
+  )
+  const colType = rows[0]?.col || ''
+  if (!colType.includes("'checked_out'")) {
+    logger.info?.('Adding checked_out value to monthly_tenants.status enum')
+    await conn.query(
+      `ALTER TABLE monthly_tenants MODIFY COLUMN status ENUM('paid', 'pending', 'partial', 'due_soon', 'checked_out') DEFAULT 'pending'`,
+    )
+  }
+}
+
 const ensureCustomerSoftDeleteStatus = async (conn, dbName, logger) => {
   const [rows] = await conn.query(
     `SELECT COLUMN_TYPE AS col FROM information_schema.columns
@@ -73,6 +96,23 @@ const runMigrations = async (conn, dbName, logger = console) => {
     }
   }
 
+  for (const [column, definition] of SPLIT_COLUMNS) {
+    const exists = await columnExists(conn, dbName, 'monthly_payment_splits', column)
+    if (!exists) {
+      logger.info?.(`Adding column monthly_payment_splits.${column}`)
+      await conn.query(`ALTER TABLE monthly_payment_splits ADD COLUMN ${column} ${definition}`)
+    }
+  }
+
+  for (const [column, definition] of BOOKING_PAYMENT_COLUMNS) {
+    const exists = await columnExists(conn, dbName, 'booking_payments', column)
+    if (!exists) {
+      logger.info?.(`Adding column booking_payments.${column}`)
+      await conn.query(`ALTER TABLE booking_payments ADD COLUMN ${column} ${definition}`)
+    }
+  }
+
+  await ensureMonthlyTenantCheckoutStatus(conn, dbName, logger)
   await ensureCustomerSoftDeleteStatus(conn, dbName, logger)
 }
 
@@ -84,6 +124,9 @@ module.exports = {
   columnExists,
   tableExists,
   EXPENSE_COLUMNS,
+  SPLIT_COLUMNS,
+  BOOKING_PAYMENT_COLUMNS,
+  ensureMonthlyTenantCheckoutStatus,
   ensureCustomerSoftDeleteStatus,
   runMigrations,
 }
